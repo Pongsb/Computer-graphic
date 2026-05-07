@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Interactive WebGL Renderer</title>
+  
+  <script type="text/javascript" src="../assets/js/glMatrix-0.9.5.min.js"></script>
+  <script type="text/javascript" src="../assets/js/webgl-utils.js"></script>
+
+  <style>
+    body {
+      background-color: #0b1220;
+      color: #e5ecf8;
+      font-family: Arial, sans-serif;
+      margin: 0;
+      padding: 20px 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    
+    .container { width: 1000px; display: flex; flex-direction: column; }
+    canvas {
+      background-color: #0c1018; display: block; margin-bottom: 20px;
+      border: 1px solid #2a3852; border-radius: 8px; flex-shrink: 0;
+    }
+
+    .controls-wrapper {
+      width: 100%; height: 500px; overflow-y: auto;
+      border: 1px solid #2a3852; border-radius: 8px; background-color: #0c1018;
+    }
+    .controls-wrapper::-webkit-scrollbar { width: 10px; }
+    .controls-wrapper::-webkit-scrollbar-track { background: #0b1220; border-radius: 0 8px 8px 0; }
+    .controls-wrapper::-webkit-scrollbar-thumb { background: #2a3852; border-radius: 10px; }
+    .controls-wrapper::-webkit-scrollbar-thumb:hover { background: #3b4b68; }
+
+    table { border-collapse: collapse; width: 100%; margin-bottom: 0; }
+    td, th { padding: 12px; vertical-align: top; border: 1px solid #2a3852; background-color: #111827; }
+    th { background-color: black; color: white; text-align: left; position: sticky; top: 0; z-index: 10; }
+
+    select, input[type="range"], input[type="text"] {
+      margin-top: 5px; margin-bottom: 10px; width: 90%; background-color: #1a2332;
+      color: white; border: 1px solid #3b4b68; padding: 4px; border-radius: 4px;
+    }
+    .toggle-label { display: inline-flex; align-items: center; margin-bottom: 5px; cursor: pointer; }
+    .toggle-label input { margin-right: 8px; accent-color: #7cb8ff; }
+    .box-panel { background: #151e2d; border: 1px solid #3b4b68; padding: 8px; border-radius: 6px; margin-top: 10px; }
+    
+    .shear-panel { margin-top: 5px; margin-bottom: 10px; }
+    .shear-panel span { display: inline-block; width: 20px; font-size: 12px; color: #9fb1cb; }
+  </style>
+
+  <script id="fragmentShader" type="fragment">
+    #extension GL_OES_standard_derivatives : enable
+    precision mediump float;
+
+    uniform int uShadingMode;
+    uniform bool uUseClipping;
+    uniform int uClipAxis;
+    uniform float uClipPlane;
+    uniform bool uUseFog;
+    uniform vec3 uFogColor;
+    uniform float uFogNear;
+    uniform float uFogFar;
+    uniform bool uUseTexture;
+    uniform sampler2D uSampler;
+
+    varying vec3 vGouraudColor;
+    varying vec3 vBaseColor;
+    varying vec3 vViewPosition;
+    varying vec3 vWorldPosition;
+    varying vec3 vViewNormal;
+    varying vec3 vLightDir0;
+    varying vec3 vLightDir1;
+    varying vec3 vViewDir;
+    varying vec3 vLightColor0;
+    varying vec3 vLightColor1;
+    varying float vLightEnabled0;
+    varying float vLightEnabled1;
+    varying vec2 vTexCoord;
+
+    vec3 computeOneLight(vec3 baseColor, vec3 N, vec3 L, vec3 V, vec3 lightColor) {
+      float ka = 0.10;
+      float kd = max(dot(N, L), 0.0);
+      float ks = 0.0;
+      if (kd > 0.0) {
+        vec3 H = normalize(L + V);
+        ks = 0.30 * pow(max(dot(N, H), 0.0), 28.0);
+      }
+      return ka * baseColor * lightColor + kd * baseColor * lightColor + ks * lightColor;
+    }
+
+    vec3 computeToonLight(vec3 baseColor, vec3 N, vec3 L, vec3 V, vec3 lightColor) {
+      float diffuse = max(dot(N, L), 0.0);
+      float band = diffuse > 0.85 ? 1.0 : (diffuse > 0.55 ? 0.72 : (diffuse > 0.28 ? 0.42 : 0.18));
+      vec3 H = normalize(L + V);
+      float specBand = pow(max(dot(N, H), 0.0), 24.0) > 0.70 ? 1.0 : 0.0;
+      return 0.11 * baseColor * lightColor + band * baseColor * lightColor + 0.24 * specBand * lightColor;
+    }
+
+    vec3 resolveMaterialColor() {
+      if (!uUseTexture) return vBaseColor;
+      vec2 tiledUV = fract(vTexCoord);
+      vec3 tex = texture2D(uSampler, tiledUV).rgb;
+      return mix(vBaseColor, tex, 0.68);
+    }
+
+    void main(void) {
+      if (uUseClipping) {
+        float clipCoord = vWorldPosition.x;
+        if (uClipAxis == 1) clipCoord = vWorldPosition.y;
+        else if (uClipAxis == 2) clipCoord = vWorldPosition.z;
+        if (clipCoord > uClipPlane) discard;
+      }
+
+      vec3 materialColor = resolveMaterialColor();
+      vec4 resultColor = vec4(0.0);
+
+      if (uShadingMode == 1) { 
+        vec3 tint = materialColor / max(vBaseColor, vec3(0.001));
+        resultColor = vec4(clamp(vGouraudColor * tint, 0.0, 1.0), 1.0);
+      } else {
+        vec3 N = uShadingMode == 0 ? normalize(cross(dFdx(vViewPosition), dFdy(vViewPosition))) : normalize(vViewNormal);
+        vec3 V = normalize(vViewDir);
+        vec3 colorAccum = vec3(0.0);
+
+        if (vLightEnabled0 > 0.5) {
+          colorAccum += (uShadingMode == 3) ? computeToonLight(materialColor, N, normalize(vLightDir0), V, vLightColor0)
+                                            : computeOneLight(materialColor, N, normalize(vLightDir0), V, vLightColor0);
+        }
+        if (vLightEnabled1 > 0.5) {
+          colorAccum += (uShadingMode == 3) ? computeToonLight(materialColor, N, normalize(vLightDir1), V, vLightColor1)
+                                            : computeOneLight(materialColor, N, normalize(vLightDir1), V, vLightColor1);
+        }
+        resultColor = vec4(clamp(colorAccum, 0.0, 1.0), 1.0);
+      }
+
+      if (uUseFog) {
+        float depth = abs(vViewPosition.z);
+        float fogFactor = clamp((uFogFar - depth) / (uFogFar - uFogNear), 0.0, 1.0);
+        resultColor.rgb = mix(uFogColor, resultColor.rgb, fogFactor);
+      }
+      gl_FragColor = resultColor;
+    }
+  </script>
+
+  <script id="vertexShader" type="vertex">
+    attribute vec3 aVertexPosition;
+    attribute vec3 aFrontColor;
+    attribute vec3 aVertexNormal;
+    attribute vec2 aVertexTexCoord;
+
+    uniform mat4 uModelMatrix;
+    uniform mat4 uMVMatrix;
+    uniform mat4 uPMatrix;
+    uniform mat3 uNMatrix;
+
+    uniform vec3 uLightPos0;
+    uniform vec3 uLightPos1;
+    uniform vec3 uLightColor0;
+    uniform vec3 uLightColor1;
+    uniform float uLightEnabled0;
+    uniform float uLightEnabled1;
+
+    varying vec3 vGouraudColor;
+    varying vec3 vBaseColor;
+    varying vec3 vViewPosition;
+    varying vec3 vWorldPosition;
+    varying vec3 vViewNormal;
+    varying vec3 vLightDir0;
+    varying vec3 vLightDir1;
+    varying vec3 vViewDir;
+    varying vec3 vLightColor0;
+    varying vec3 vLightColor1;
+    varying float vLightEnabled0;
+    varying float vLightEnabled1;
+    varying vec2 vTexCoord;
+
+    vec3 computeLightFactor(vec3 N, vec3 L, vec3 V, vec3 lightColor) {
+      float ka = 0.10;
+      float kd = max(dot(N, L), 0.0);
+      float ks = kd > 0.0 ? 0.30 * pow(max(dot(N, normalize(L + V)), 0.0), 28.0) : 0.0;
+      return ka * lightColor + kd * lightColor + ks * lightColor;
+    }
+
+    void main(void) {
+      vec4 worldPos4 = uModelMatrix * vec4(aVertexPosition, 1.0);
+      vWorldPosition = worldPos4.xyz;
+
+      vec4 viewPos4 = uMVMatrix * vec4(aVertexPosition, 1.0);
+      vViewPosition = viewPos4.xyz;
+
+      vec3 N = normalize(uNMatrix * aVertexNormal);
+      vViewNormal = N;
+      vBaseColor = aFrontColor;
+      vTexCoord = aVertexTexCoord;
+      vViewDir = -normalize(vViewPosition);
+
+      vLightDir0 = uLightPos0 - vViewPosition;
+      vLightDir1 = uLightPos1 - vViewPosition;
+      vLightColor0 = uLightColor0;
+      vLightColor1 = uLightColor1;
+      vLightEnabled0 = uLightEnabled0;
+      vLightEnabled1 = uLightEnabled1;
+
+      vec3 gouraud = vec3(0.0);
+      if (uLightEnabled0 > 0.5) gouraud += computeLightFactor(N, normalize(vLightDir0), normalize(vViewDir), uLightColor0);
+      if (uLightEnabled1 > 0.5) gouraud += computeLightFactor(N, normalize(vLightDir1), normalize(vViewDir), uLightColor1);
+      vGouraudColor = aFrontColor * gouraud;
+
+      gl_Position = uPMatrix * viewPos4;
+    }
+  </script>
+  
+  <script type="text/javascript" src="./script.js"></script>
+</head>
+<body onload="webGLStart();">
+  
+  <div class="container">
+    <canvas id="ICG-canvas" width="1000" height="500"></canvas>
+
+    <div class="controls-wrapper">
+      
+      <table>
+        <tr><th colspan="2">Global Settings</th></tr>
+        <tr>
+          <td>
+            <b>Camera View:</b><br/>
+            <select id="cameraMode" onchange="updateGlobalSettings()">
+              <option value="presentation">Presentation</option>
+              <option value="front">Front</option>
+              <option value="top">Top</option>
+              <option value="isometric">Isometric</option>
+            </select>
+          </td>
+          <!-- Additional Functions -->
+          <!-- <td>
+            <b>Effects & Animation:</b><br/>
+            <label class="toggle-label"><input type="checkbox" id="useTexture" onchange="updateGlobalSettings()"> Texture</label>
+            <select id="textureMode" onchange="updateGlobalSettings()">
+              <option value="galvanized">Galvanized</option>
+              <option value="red">Red</option>
+              <option value="checker">Checker</option>
+            </select><br/>
+            <label class="toggle-label"><input type="checkbox" id="useFog" onchange="updateGlobalSettings()"> Fog</label><br/>
+            <label class="toggle-label"><input type="checkbox" id="autoSpin" onchange="updateGlobalSettings()"> Auto Spin</label><br/>
+            <label class="toggle-label"><input type="checkbox" id="autoBob" onchange="updateGlobalSettings()"> Auto Bobbing</label>
+          </td> -->
+        </tr>
+      </table>
+
+      <table>
+        <tr><th colspan="3">Objects Control (Transformations & Shading)</th></tr>
+        <tr>
+          <td>
+            <b>Object 0:</b><br/>
+            <select id="model0" onchange="updateObjectState(0)">
+              <option value="Csie.json">Csie</option>
+              <option value="Kangaroo.json" selected>Kangaroo</option>
+            </select><br/>
+            <select id="drawMode0" onchange="updateObjectState(0)">
+              <option value="0">Points</option>
+              <option value="1">Lines</option>
+              <option value="4" selected>Triangles</option>
+            </select><br/>
+            <select id="shading0" onchange="updateObjectState(0)">
+              <option value="0" selected>Flat</option>
+              <option value="1">Gouraud</option>
+              <option value="2">Phong</option>
+              <option value="3">Cartoon (Bonus)</option>
+              </select><br/>
+            
+            <b>Translate:</b>
+            <div class="shear-panel">
+              <span>X:</span> <input type="range" id="transX0" min="-15" max="15" step="0.5" value="-7" oninput="updateObjectState(0)"><br/>
+              <span>Y:</span> <input type="range" id="transY0" min="-10" max="10" step="0.5" value="-1.5" oninput="updateObjectState(0)"><br/>
+              <span>Z:</span> <input type="range" id="transZ0" min="-15" max="15" step="0.5" value="0" oninput="updateObjectState(0)">
+            </div>
+
+            <b>Rotate:</b>
+            <div class="shear-panel">
+              <span>X:</span> <input type="range" id="rotX0" min="-180" max="180" value="0" oninput="updateObjectState(0)"><br/>
+              <span>Y:</span> <input type="range" id="rotY0" min="-180" max="180" value="0" oninput="updateObjectState(0)"><br/>
+              <span>Z:</span> <input type="range" id="rotZ0" min="-180" max="180" value="0" oninput="updateObjectState(0)">
+            </div>
+
+            <b>Shear:</b>
+            <div class="shear-panel">
+              <span>X:</span> <input type="range" id="shearX0" min="-10" max="10" value="0" oninput="updateObjectState(0)"><br/>
+              <span>Y:</span> <input type="range" id="shearY0" min="-10" max="10" value="0" oninput="updateObjectState(0)"><br/>
+              <span>Z:</span> <input type="range" id="shearZ0" min="-10" max="10" value="0" oninput="updateObjectState(0)">
+            </div>
+            
+            <b>Scale (Size):</b> <br/><input type="range" id="size0" min="1" max="25" value="12" oninput="updateObjectState(0)">
+            
+            <div class="box-panel">
+              <b>Clipping:</b><br/>
+              <label class="toggle-label"><input type="checkbox" id="useClipping0" onchange="updateObjectState(0)"> Enable</label><br/>
+              Axis: 
+              <select id="clipAxis0" onchange="updateObjectState(0)">
+                <option value="0">X</option>
+                <option value="1">Y</option>
+                <option value="2">Z</option>
+              </select><br/>
+              Plane: <input type="range" id="clipPlane0" min="-12" max="12" step="0.2" value="10.0" oninput="updateObjectState(0)">
+            </div>
+          </td>
+          
+          <td>
+            <b>Object 1:</b><br/>
+            <select id="model1" onchange="updateObjectState(1)">
+              <option value="Teapot.json" selected>Teapot</option>
+              <!-- <option value="Longteap.json">Longteap</option> -->
+            </select><br/>
+            <select id="drawMode1" onchange="updateObjectState(1)">
+              <option value="0">Points</option>
+              <option value="1">Lines</option>
+              <option value="4" selected>Triangles</option>
+            </select><br/>
+            <select id="shading1" onchange="updateObjectState(1)">
+              <option value="0">Flat</option>
+              <option value="1" selected>Gouraud</option>
+              <option value="2">Phong</option>
+              <option value="3">Cartoon (Bonus)</option>
+              </select><br/>
+            
+            <b>Translate:</b>
+            <div class="shear-panel">
+              <span>X:</span> <input type="range" id="transX1" min="-15" max="15" step="0.5" value="0" oninput="updateObjectState(1)"><br/>
+              <span>Y:</span> <input type="range" id="transY1" min="-10" max="10" step="0.5" value="-1.5" oninput="updateObjectState(1)"><br/>
+              <span>Z:</span> <input type="range" id="transZ1" min="-15" max="15" step="0.5" value="0" oninput="updateObjectState(1)">
+            </div>
+
+            <b>Rotate:</b>
+            <div class="shear-panel">
+              <span>X:</span> <input type="range" id="rotX1" min="-180" max="180" value="0" oninput="updateObjectState(1)"><br/>
+              <span>Y:</span> <input type="range" id="rotY1" min="-180" max="180" value="0" oninput="updateObjectState(1)"><br/>
+              <span>Z:</span> <input type="range" id="rotZ1" min="-180" max="180" value="0" oninput="updateObjectState(1)">
+            </div>
+
+            <b>Shear:</b>
+            <div class="shear-panel">
+              <span>X:</span> <input type="range" id="shearX1" min="-10" max="10" value="0" oninput="updateObjectState(1)"><br/>
+              <span>Y:</span> <input type="range" id="shearY1" min="-10" max="10" value="0" oninput="updateObjectState(1)"><br/>
+              <span>Z:</span> <input type="range" id="shearZ1" min="-10" max="10" value="0" oninput="updateObjectState(1)">
+            </div>
+            
+            <b>Scale (Size):</b> <br/><input type="range" id="size1" min="1" max="25" value="12" oninput="updateObjectState(1)">
+            
+            <div class="box-panel">
+              <b>Clipping:</b><br/>
+              <label class="toggle-label"><input type="checkbox" id="useClipping1" onchange="updateObjectState(1)"> Enable</label><br/>
+              Axis: 
+              <select id="clipAxis1" onchange="updateObjectState(1)">
+                <option value="0">X</option>
+                <option value="1">Y</option>
+                <option value="2">Z</option>
+              </select><br/>
+              Plane: <input type="range" id="clipPlane1" min="-12" max="12" step="0.2" value="10.0" oninput="updateObjectState(1)">
+            </div>
+          </td>
+
+          <td>
+            <b>Object 2:</b><br/>
+            <select id="model2" onchange="updateObjectState(2)">
+              <option value="Mercedes.json" selected>Car</option>
+              <!-- <option value="Car_road.json">Car on Road</option> -->
+            </select><br/>
+            <select id="drawMode2" onchange="updateObjectState(2)">
+              <option value="0">Points</option>
+              <option value="1">Lines</option>
+              <option value="4" selected>Triangles</option>
+            </select><br/>
+            <select id="shading2" onchange="updateObjectState(2)">
+              <option value="0">Flat</option>
+              <option value="1">Gouraud</option>
+              <option value="2" selected>Phong</option>
+              <option value="3">Cartoon (Bonus)</option>
+              </select><br/>
+            
+            <b>Translate:</b>
+            <div class="shear-panel">
+              <span>X:</span> <input type="range" id="transX2" min="-15" max="15" step="0.5" value="7" oninput="updateObjectState(2)"><br/>
+              <span>Y:</span> <input type="range" id="transY2" min="-10" max="10" step="0.5" value="-1.5" oninput="updateObjectState(2)"><br/>
+              <span>Z:</span> <input type="range" id="transZ2" min="-15" max="15" step="0.5" value="0" oninput="updateObjectState(2)">
+            </div>
+
+            <b>Rotate:</b>
+            <div class="shear-panel">
+              <span>X:</span> <input type="range" id="rotX2" min="-180" max="180" value="0" oninput="updateObjectState(2)"><br/>
+              <span>Y:</span> <input type="range" id="rotY2" min="-180" max="180" value="-90" oninput="updateObjectState(2)"><br/>
+              <span>Z:</span> <input type="range" id="rotZ2" min="-180" max="180" value="0" oninput="updateObjectState(2)">
+            </div>
+
+            <b>Shear:</b>
+            <div class="shear-panel">
+              <span>X:</span> <input type="range" id="shearX2" min="-10" max="10" value="0" oninput="updateObjectState(2)"><br/>
+              <span>Y:</span> <input type="range" id="shearY2" min="-10" max="10" value="0" oninput="updateObjectState(2)"><br/>
+              <span>Z:</span> <input type="range" id="shearZ2" min="-10" max="10" value="0" oninput="updateObjectState(2)">
+            </div>
+
+            <b>Scale (Size):</b> <br/><input type="range" id="size2" min="1" max="25" value="12" oninput="updateObjectState(2)">
+            
+            <div class="box-panel">
+              <b>Clipping:</b><br/>
+              <label class="toggle-label"><input type="checkbox" id="useClipping2" onchange="updateObjectState(2)"> Enable</label><br/>
+              Axis: 
+              <select id="clipAxis2" onchange="updateObjectState(2)">
+                <option value="0">X</option>
+                <option value="1">Y</option>
+                <option value="2">Z</option>
+              </select><br/>
+              Plane: <input type="range" id="clipPlane2" min="-12" max="12" step="0.2" value="10.0" oninput="updateObjectState(2)">
+            </div>
+          </td>
+        </tr>
+      </table>
+
+      <table>
+        <tr>
+          <th colspan="2">Light 1: <input type="checkbox" id="light1_enabled" checked onchange="updateLightsState()"></th>
+          <th colspan="2">Light 2: <input type="checkbox" id="light2_enabled" checked onchange="updateLightsState()"></th>
+        </tr>
+        <tr>
+          <td width="25%"><b>Position:</b><br/>
+            x: <input type="text" id="light1_x" value="16.0" oninput="updateLightsState()"><br/>
+            y: <input type="text" id="light1_y" value="14.0" oninput="updateLightsState()"><br/>
+            z: <input type="text" id="light1_z" value="16.0" oninput="updateLightsState()">
+          </td>
+          <td width="25%"><b>Color:</b><br/>
+            R: <input type="range" id="light1_r" min="0" max="255" value="255" oninput="updateLightsState()"><br/>
+            G: <input type="range" id="light1_g" min="0" max="255" value="255" oninput="updateLightsState()"><br/>
+            B: <input type="range" id="light1_b" min="0" max="255" value="255" oninput="updateLightsState()">
+          </td>
+          <td width="25%"><b>Position:</b><br/>
+            x: <input type="text" id="light2_x" value="-16.0" oninput="updateLightsState()"><br/>
+            y: <input type="text" id="light2_y" value="11.0" oninput="updateLightsState()"><br/>
+            z: <input type="text" id="light2_z" value="10.0" oninput="updateLightsState()">
+          </td>
+          <td width="25%"><b>Color:</b><br/>
+            R: <input type="range" id="light2_r" min="0" max="255" value="200" oninput="updateLightsState()"><br/>
+            G: <input type="range" id="light2_g" min="0" max="255" value="230" oninput="updateLightsState()"><br/>
+            B: <input type="range" id="light2_b" min="0" max="255" value="255" oninput="updateLightsState()">
+          </td>
+        </tr>
+      </table>
+      
+    </div> </div>
+</body>
+</html>

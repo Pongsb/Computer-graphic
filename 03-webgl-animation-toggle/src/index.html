@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <!-- ทำให้หน้าเว็บแสดงผลได้เหมาะกับขนาดหน้าจอ -->
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+
+  <title>WebGL Animation Toggle</title>
+
+  <style>
+    /* ล้าง margin และทำให้ body เต็มหน้าจอ */
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    /* ให้ canvas กินเต็มหน้าจอ */
+    canvas {
+      display: block;
+      width: 100vw;
+      height: 100vh;
+    }
+
+    /* กล่องข้อความแสดงสถานะ RUN / PAUSE */
+    .overlay {
+      position: fixed;
+      top: 12px;
+      left: 12px;
+      padding: 10px 14px;
+      background: rgba(255, 255, 255, 0.9);
+      border-radius: 8px;
+      font-family: Arial, sans-serif;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+  </style>
+</head>
+<body>
+  <!-- พื้นที่สำหรับให้ WebGL วาดภาพ -->
+  <canvas id="glCanvas"></canvas>
+
+  <!-- กล่องข้อความบอกผู้ใช้ว่ากด Space ได้ และตอนนี้อยู่สถานะอะไร -->
+  <div class="overlay">
+    <div><strong>WebGL Animation Loop & Keyboard Toggle</strong></div>
+    <div>Key: <strong>Space</strong> → Toggle RUN / PAUSE</div>
+    <div id="statusText">State: RUN</div>
+  </div>
+
+  <!-- โหลดไฟล์ JavaScript หลัก -->
+  <script src="script.js"></script>
+</body>
+</html>
