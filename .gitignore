@@ -1,0 +1,44 @@
+# Build outputs
+*.exe
+*.o
+*.out
+*.so
+*.dll
+*.lib
+*.exp
+a.out
+
+# Reports / documents
+*.pdf
+*.docx
+*.aux
+*.log
+
+# Runtime logs
+*.err
+JID
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Editor / OS files
+.DS_Store
+Thumbs.db
+*.swp
+
+# Environment / private files
+.env
+.venv/
+node_modules/
+dist/
+build/
+
+# Unity generated files
+Library/
+Temp/
+Obj/
+Logs/
+UserSettings/
+*.csproj
+*.sln
