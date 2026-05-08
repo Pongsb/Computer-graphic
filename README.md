@@ -131,18 +131,6 @@ http://localhost:8000/src/index.html
 
 Use the same workflow for Project 03 and Project 04 by running the HTTP server from the corresponding project folder.
 
-### Suggested Local Workflow
-
-```bash
-cd ~/github/interactive-computer-graphics
-
-# Check repository status
-git status --short
-
-# Run a WebGL project locally
-cd 02-basic-webgl-cube-rendering
-python3 -m http.server 8000
-```
 
 ## Notes
 
